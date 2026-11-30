@@ -1552,9 +1552,17 @@ def health():
 # ------------------------------------------------------------------ 静态托管 UI
 # 放在所有 /api 路由之后，避免 catch-all 抢匹配。让用户通过 http://localhost:8080/
 # 访问 UI，消除 file:// 双击打开导致的跨域拦截（fetch 到 localhost 会被浏览器挡）。
-_UI_DIR = Path(__file__).resolve().parent.parent.parent / "UI" / "unified-msg-ui"
-if not _UI_DIR.exists():
-    _UI_DIR = Path(__file__).resolve().parent.parent.parent / "决赛材料" / "ui"
+# 优先托管 Vue 版（UI/unified-msg-ui-vue/dist）构建产物；没有 dist 时自动回退旧版，
+# 保证任何情况下都能直接访问，不会因为换前端把演示搞挂。
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_VUE_DIST = _PROJECT_ROOT / "UI" / "unified-msg-ui-vue" / "dist"
+_LEGACY_UI = _PROJECT_ROOT / "UI" / "unified-msg-ui"
+if (_VUE_DIST / "index.html").is_file():
+    _UI_DIR = _VUE_DIST
+elif _LEGACY_UI.is_dir():
+    _UI_DIR = _LEGACY_UI
+else:
+    _UI_DIR = _PROJECT_ROOT / "决赛材料" / "ui"
 
 
 @app.get("/")
