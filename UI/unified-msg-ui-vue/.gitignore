@@ -1,0 +1,5 @@
+# 构建依赖与产物（体积大，不入库）
+# 首次使用：npm install && npm run build，产物输出到 dist/
+node_modules/
+dist/
+.vite/
