@@ -33,6 +33,7 @@ CHANNEL_LABEL = {
     "wecom_kf": "企业微信客服",
     "wecom_bot": "企业微信群机器人",
     "mqtt": "MQTT 设备通道",
+    "demo-sim": "演示模拟通道",
 }
 
 # 幂等键：(msg_id, text) -> 成功发送时间戳
@@ -180,13 +181,15 @@ async def route_reply(msg: dict, text: str, channel_hint: str | None = None,
     msg_id = msg.get("id") or ""
     platform = (msg.get("platform") or "").lower()
     _resolve_contact_to_id(msg)
+    demo_sim = str(getattr(settings, "DEMO_SIMULATE_SEND", "0")).strip().lower() in (
+        "1", "true", "yes", "on")
 
     # 个人微信发送总闸关闭（WECHAT_RPA_SEND_ENABLED=0）：直接失败关闭。
     # 这是长期策略而不是临时故障，绝不能入 Outbox「稍后重投」——否则页面上
     # 会出现假的待重投积压和反复的失败提示。企业微信历史会话（aibot:/wecomapp:/
     # wecomkf:）不走个人微信，不受此限制。
     _wx_conv = str(msg.get("convId") or msg.get("conv_id") or "")
-    if (platform == "wechat" and not _rpa_send_enabled()
+    if (not demo_sim and platform == "wechat" and not _rpa_send_enabled()
             and not _wx_conv.startswith(("aibot:", "wecomapp:", "wecomkf:"))):
         return SendResult(
             False,
@@ -219,6 +222,14 @@ async def route_reply(msg: dict, text: str, channel_hint: str | None = None,
     errors: list[str] = []
     used = ""
     try:
+        # 线上演示实例：明确走模拟通道，只写入演示会话与流转记录，不调用任何真实平台接口。
+        if demo_sim:
+            _RECENT[key] = time.monotonic()
+            return SendResult(
+                True,
+                "演示环境：模拟发送成功（未向真实平台外发）",
+                channel="demo-sim",
+            )
         for idx, ch in enumerate(chain):
             if not _channel_ready(platform, ch, msg):
                 errors.append(f"{CHANNEL_LABEL.get(ch, ch)}：未配置或不可用")

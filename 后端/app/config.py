@@ -28,6 +28,12 @@ class Settings:
     # 0=按 unionId 映射/自动建普通用户。线上 .env 设为 1，本地/正式环境保持 0。
     DINGTALK_LOGIN_AS_ADMIN = os.getenv("DINGTALK_LOGIN_AS_ADMIN", "0")
 
+    # 线上演示实例开关（仅 _deploy_online/.env 打开；本地/测试默认 0，保持纯真实数据）：
+    # DEMO_SEED=1 首次启动注入脱敏演示会话/联系人（仅在库内无数据时执行一次）；
+    # DEMO_SIMULATE_SEND=1 演示环境发送走模拟通道，明确标记「未真实外发」，不触碰任何真实平台。
+    DEMO_SEED = os.getenv("DEMO_SEED", "0")
+    DEMO_SIMULATE_SEND = os.getenv("DEMO_SIMULATE_SEND", "0")
+
     # 钉钉官方 dws CLI（本人 OAuth 身份）：
     # 机器人 Stream 只能收到 @机器人 的群消息；dws 以本人身份读所在群全部消息、
     # 列群成员、以本人身份回复群消息 / 私聊群成员 / 撤回本人消息。

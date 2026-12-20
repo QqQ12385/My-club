@@ -1049,6 +1049,12 @@ def startup():
         db.execute("INSERT INTO profile(id, data) VALUES(1, ?)", (json.dumps(PROFILE_DEFAULT, ensure_ascii=False),))
     # 演示种子消息：初赛评审反馈改为纯真实数据——不再注入，且清理老库残留
     _cleanup_demo_messages()
+    # 线上演示实例（仅 DEMO_SEED=1）：注入脱敏演示会话/联系人，本地与测试默认关闭
+    if str(getattr(settings, "DEMO_SEED", "0")).strip().lower() in ("1", "true", "yes", "on"):
+        try:
+            _seed_online_demo()
+        except Exception as _e:                                  # noqa: BLE001
+            print(f"[startup] 线上演示种子失败: {_e}")
     # 本地数据迁移（幂等，不联网）
     for name, fn in (("同步微信平台行", _sync_wechat_app_row),
                      ("同步企业微信平台行", _sync_wecom_app_row),
@@ -1353,6 +1359,124 @@ def _cleanup_demo_messages():
         db.execute("DELETE FROM messages WHERE id=?", (mid,))
     if demo_ids:
         logging.getLogger("uvicorn.error").info("已清理 %s 条演示种子消息", len(demo_ids))
+
+
+def _seed_online_demo() -> None:
+    """线上演示实例种子：只在 DEMO_SEED=1 且库内尚无 od001 时执行一次。
+
+    与本地真实数据严格隔离：本地/测试不打开该开关；演示内容全部是脱敏虚构数据，
+    仅用于让线上访问者看到完整的多平台会话、联系人与回复交互，不代表真实账号消息。
+    """
+    owner = settings.DEMO_ACCOUNT
+    if db.query("SELECT 1 FROM messages WHERE id='od001' LIMIT 1"):
+        return
+    # 清理自动化探针账号（仅在演示实例执行）
+    for row in db.query("SELECT account FROM users WHERE name='探针'"):
+        db.execute("DELETE FROM auth_tokens WHERE account=?", (row["account"],))
+        db.execute("DELETE FROM users WHERE account=?", (row["account"],))
+
+    now = time.time()
+    msgs = [
+        # id, platform, sender, chat, time, day, type, content, status, unread, pinned, chat_type, member_count, sender_uid, conv_id, peer_id
+        ("od001", "dingtalk", "张经理", "项目冲刺群", "09:02", "today", "text",
+         "今天下午3点项目评审会，会议室改到B栋302，请准时参加", "received", 1, 1,
+         "group", 28, "demo-dt-zhang", "dws:g:demo-project", ""),
+        ("od002", "dingtalk", "HR-李姐", "全员通知群", "09:15", "today", "todo",
+         "【待办】请今天18:00前在OA补填11月考勤异常，逾期锁定", "received", 1, 0,
+         "group", 86, "demo-dt-li", "dws:g:demo-all", ""),
+        ("od003", "dingtalk", "小陈", "研发协作群", "09:40", "today", "text",
+         "线上登录后跳回登录页的问题已经定位，是网关改写了 Authorization 头，修复后已重新发布", "replied", 0, 0,
+         "group", 15, "demo-dt-chen", "dws:g:demo-dev", ""),
+        ("od004", "feishu", "王产品", "产品需求评审", "09:52", "today", "text",
+         "新版原型已经更新到飞书文档，周五前确认交互细节", "received", 1, 0,
+         "group", 12, "demo-fs-wang", "demo-fs-chat-1", ""),
+        ("od005", "feishu", "刘工", "飞书单聊", "10:05", "today", "text",
+         "测试环境的接口文档发我一份，谢谢", "received", 1, 0,
+         "p2p", None, "demo-fs-liu", "", "demo-fs-liu"),
+        ("od006", "wechat", "客户-王总", "微信", "10:18", "today", "text",
+         "合同扫描件发我一份，今天要用", "received", 1, 0,
+         "p2p", None, "", "", ""),
+        ("od007", "wechat", "家人", "微信", "10:30", "today", "text",
+         "晚上早点回来吃饭", "received", 1, 0,
+         "p2p", None, "", "", ""),
+        ("od008", "wecom", "供应链-周经理", "供应商协同群", "10:42", "today", "text",
+         "本周对账数据已上传，请查收", "received", 1, 0,
+         "group", 9, "demo-wc-zhou", "demo-wc-chat-1", ""),
+        ("od009", "wecom", "客服-小林", "客户服务群", "11:00", "today", "text",
+         "有位客户咨询订单发货进度，需要你确认一下", "received", 1, 0,
+         "group", 6, "demo-wc-lin", "demo-wc-chat-2", ""),
+        ("od010", "dingtalk", "财务-周会计", "财务对接群", "昨天", "yesterday", "text",
+         "10月差旅报销审批到你这了，麻烦处理下", "replied", 0, 0,
+         "group", 8, "demo-dt-zhou", "dws:g:demo-finance", ""),
+        ("od011", "dingtalk", "IT值班", "运维告警群", "昨天", "yesterday", "notice",
+         "通知：本周六 22:00 机房网络割接，预计中断30分钟", "synced", 0, 0,
+         "group", 34, "demo-dt-it", "dws:g:demo-ops", ""),
+        ("od012", "feishu", "陈经理", "季度复盘群", "昨天", "yesterday", "text",
+         "季度复盘材料请各位于下周一前提交", "received", 1, 0,
+         "group", 18, "demo-fs-chen", "demo-fs-chat-2", ""),
+        ("od013", "wechat", "供应商-刘经理", "微信", "周一", "earlier", "text",
+         "发票已经寄出，注意查收", "synced", 0, 0,
+         "p2p", None, "", "", ""),
+        ("od014", "wecom", "人事-小吴", "人事通知群", "周一", "earlier", "todo",
+         "【待办】请填写年度体检预约信息", "received", 1, 0,
+         "group", 42, "demo-wc-wu", "demo-wc-chat-3", ""),
+        ("od015", "user", "演示助手", "演示助手", "周二", "earlier", "text",
+         "【站内信】欢迎体验统一消息中心线上演示环境，可在左侧会话与联系人中查看并回复。", "received", 1, 0,
+         "p2p", None, "demo-system", "", "demo-system"),
+        ("od016", "wechat", "设计-小美", "微信", "周二", "earlier", "text",
+         "[图片] 新版登录页视觉稿已发你邮箱", "synced", 0, 0,
+         "p2p", None, "", "", ""),
+    ]
+    replies = {
+        "od003": [("me", "收到，我这边再验证一下扫码登录和消息回复", "09:45")],
+        "od010": [("me", "已审批通过，请查收", "16:20")],
+        "od001": [("me", "好的，收到，下午准时参加", "09:10")],
+    }
+    for (mid, platform, sender, chat, tm, day, mtype, content, status,
+         unread, pinned, chat_type, member_count, sender_uid, conv_id, peer_id) in msgs:
+        db.execute(
+            "INSERT OR IGNORE INTO messages(id,platform,sender,chat,time,day,type,content,"
+            "status,unread,pinned,muted,dedup_key,conv_id,peer_id,sender_uid,owner,created_at,"
+            "chat_type,member_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (mid, platform, sender, chat, tm, day, mtype, content, status,
+             unread, pinned, 0, f"demo:{mid}", conv_id, peer_id, sender_uid,
+             owner, now, chat_type, member_count),
+        )
+        db.execute(
+            "INSERT INTO thread(msg_id,from_side,text,time,send_status,channel)"
+            " VALUES(?,?,?,?,?,?)",
+            (mid, "them", content, tm, None, None),
+        )
+        for side, rtext, rtime in replies.get(mid, ()):
+            db.execute(
+                "INSERT INTO thread(msg_id,from_side,text,time,send_status,channel)"
+                " VALUES(?,?,?,?,?,?)",
+                (mid, side, rtext, rtime, "synced", "demo-sim"),
+            )
+        db.add_trace(mid, "已接收", f"演示数据·来自{platform}（{sender}）")
+
+    contacts = [
+        ("dingtalk", "张经理", "项目冲刺群", "demo-dt-zhang", "项目管理部"),
+        ("dingtalk", "小陈", "研发协作群", "demo-dt-chen", "研发中心"),
+        ("dingtalk", "HR-李姐", "全员通知群", "demo-dt-li", "人力资源部"),
+        ("dingtalk", "财务-周会计", "财务对接群", "demo-dt-zhou", "财务部"),
+        ("feishu", "王产品", "产品需求评审", "demo-fs-wang", "产品部"),
+        ("feishu", "刘工", "飞书单聊", "demo-fs-liu", "技术部"),
+        ("wechat", "客户-王总", "微信", "", "客户"),
+        ("wecom", "供应链-周经理", "供应商协同群", "demo-wc-zhou", "供应链"),
+        ("wecom", "客服-小林", "客户服务群", "demo-wc-lin", "客服中心"),
+    ]
+    for platform, name, chat, ext_id, dept in contacts:
+        exists = db.query(
+            "SELECT 1 FROM contacts WHERE owner=? AND platform=? AND name=? LIMIT 1",
+            (owner, platform, name))
+        if not exists:
+            db.execute(
+                "INSERT INTO contacts(platform,name,chat,owner,created_at,ext_id,dept,source)"
+                " VALUES(?,?,?,?,?,?,?,?)",
+                (platform, name, chat, owner, now, ext_id, dept, "manual"),
+            )
+    db.add_op("线上演示实例：已注入脱敏演示会话与联系人（DEMO_SEED=1）")
 
 
 def seed_demo_messages():
