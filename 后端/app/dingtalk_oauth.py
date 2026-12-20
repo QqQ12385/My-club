@@ -32,10 +32,47 @@ def is_configured() -> bool:
     return bool(settings.DINGTALK_APP_KEY and settings.DINGTALK_APP_SECRET)
 
 
-def build_authorize_url(state: str) -> str:
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+
+
+def is_local_redirect(url: str) -> bool:
+    return any(h in (url or "") for h in _LOCAL_HOSTS)
+
+
+def redirect_uri_for(request=None) -> str:
+    """解析钉钉登录的回调地址（redirect_uri）。
+
+    优先用显式配置的 DINGTALK_LOGIN_REDIRECT；但如果配置/默认值仍是本机地址，
+    而当前请求来自公网域名（例如 WorkBuddy 线上反代域名），就按当前访问域名生成
+    回调地址，避免线上用户扫码后被 302 回 localhost 变成空白页/无法登录。
+    """
+    configured = (settings.DINGTALK_LOGIN_REDIRECT or "").strip()
+    host = ""
+    proto = ""
+    if request is not None:
+        headers = getattr(request, "headers", {}) or {}
+        host = (headers.get("x-forwarded-host") or headers.get("host") or "").split(",")[0].strip()
+        proto = (headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+        if not proto:
+            try:
+                proto = getattr(getattr(request, "url", None), "scheme", "") or ""
+            except Exception:
+                proto = ""
+    if host and not any(h in host.lower() for h in _LOCAL_HOSTS):
+        if not configured or is_local_redirect(configured):
+            scheme = proto or "https"
+            return f"{scheme}://{host}/api/auth/dingtalk/callback"
+    if configured:
+        return configured
+    if host:
+        return f"{proto or 'http'}://{host}/api/auth/dingtalk/callback"
+    return "http://localhost:8080/api/auth/dingtalk/callback"
+
+
+def build_authorize_url(state: str, redirect_uri: str | None = None) -> str:
     """生成钉钉扫码登录授权 URL（前端跳转用）。"""
     params = {
-        "redirect_uri": settings.DINGTALK_LOGIN_REDIRECT,
+        "redirect_uri": redirect_uri or redirect_uri_for(),
         "response_type": "code",
         "client_id": settings.DINGTALK_APP_KEY,
         "scope": "openid",           # 拿 unionId / openId / nick

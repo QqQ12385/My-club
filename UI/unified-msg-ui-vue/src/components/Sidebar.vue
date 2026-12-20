@@ -106,7 +106,9 @@ const platformList = computed(() =>
 const statusList = computed(() => [
   { key: 'all', name: '全部' },
   { key: 'unread', name: '未读' },
-  { key: 'pending', name: '待处理' },
+  // 已读 / 未读是一对，标了已读还能一键拉回来（后端 unread 字段双向可写）
+  { key: 'read', name: '已读' },
+  { key: 'pending', name: '待回复' },
   { key: 'done', name: '已回复' },
 ].map(s => ({
   ...s,
@@ -117,6 +119,7 @@ const statusList = computed(() => [
       if (!(m.sender || '').toLowerCase().includes(k) && !(m.content || '').toLowerCase().includes(k)) return false
     }
     if (s.key === 'unread') return m.unread
+    if (s.key === 'read') return !m.unread
     if (s.key === 'pending') return m.status === 'received' || m.status === 'processing'
     if (s.key === 'done') return m.status === 'replied' || m.status === 'synced'
     return true
@@ -129,7 +132,7 @@ const todoOpen = computed(() => todoList().filter(t => !t.done).length)
 const connectedApps = computed(() => store.apps.filter(a => a.connected).length)
 
 const byPlat = computed(() => {
-  const out = { feishu: 0, wechat: 0, dingtalk: 0 }
+  const out = { feishu: 0, wechat: 0, dingtalk: 0, wecom: 0 }
   store.messages.filter(isAlertUnread).forEach(m => {
     if (out[m.platform] !== undefined) out[m.platform] += 1
   })
@@ -141,6 +144,7 @@ const dist = computed(() => {
   return [
     { key: 'feishu', color: 'var(--dot-feishu)', pct: (byPlat.value.feishu / total) * 100 },
     { key: 'wechat', color: 'var(--dot-wechat)', pct: (byPlat.value.wechat / total) * 100 },
+    { key: 'wecom', color: 'var(--dot-wecom)', pct: (byPlat.value.wecom / total) * 100 },
     { key: 'dingtalk', color: 'var(--dot-dingtalk)', pct: (byPlat.value.dingtalk / total) * 100 },
   ]
 })

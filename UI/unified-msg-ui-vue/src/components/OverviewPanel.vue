@@ -65,20 +65,78 @@
           <a-button size="small" type="link" @click="sync(r.platform)">手动同步</a-button>
         </div>
       </div>
+
+      <!-- 赛题三层覆盖 -->
+      <div class="ov-card">
+        <div class="ov-title">赛题三层覆盖</div>
+        <div v-for="l in levels" :key="l.no" class="lv-row">
+          <span class="lv-no">{{ l.no }}</span>
+          <div class="lv-body">
+            <b>{{ l.name }}</b>
+            <span>{{ l.desc }}</span>
+          </div>
+          <span class="lv-state" :class="l.state">{{ l.stateText }}</span>
+        </div>
+      </div>
+
+      <!-- AI 今日摘要 -->
+      <div class="ov-card">
+        <div class="ov-title">
+          AI 今日摘要
+          <span class="ov-engine">{{ aiSummary.engine === 'deepseek' ? 'DeepSeek' : '规则引擎' }}</span>
+          <a-button
+            type="link" size="small" style="margin-left: auto; padding: 0"
+            :loading="aiSummary.loading" @click="loadAiSummary"
+          >刷新</a-button>
+        </div>
+        <div class="ai-summary-text">
+          {{ aiSummary.loading ? '正在生成摘要…' : (aiSummary.text || '点「刷新」生成今日摘要') }}
+        </div>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { message } from 'ant-design-vue'
-import { store, todoList, unreadCount, repliedCount, platformName, manualSync } from '../store'
+import {
+  store, todoList, unreadCount, repliedCount, platformName, manualSync,
+  aiSummary, loadAiSummary, levelOf,
+} from '../store'
 
 const todayCount = computed(() => store.messages.filter(m => (m.day || 'today') === 'today').length)
 const unread = computed(() => unreadCount())
 const replied = computed(() => repliedCount())
 const todoOpen = computed(() => todoList().filter(t => !t.done).length)
 const topTodos = computed(() => todoList().filter(t => !t.done).slice(0, 3))
+
+// 赛题三层：机器人 / 群聊 / 通讯录人员（判定看会话人数，不看名字）
+const levels = computed(() => {
+  const cnt = { l1: 0, l2: 0, l3: 0 }
+  store.messages.forEach(m => { cnt[levelOf(m).key] += 1 })
+  return [
+    {
+      no: '1', name: '平台 / 机器人对话',
+      desc: `群机器人 Webhook、系统通知推送${cnt.l1 ? ` · ${cnt.l1} 条` : ''}`,
+      state: 'ok', stateText: '已覆盖',
+    },
+    {
+      no: '2', name: '群聊对话',
+      desc: `同一会话多人发言即判为群聊${cnt.l2 ? ` · 现有 ${cnt.l2} 条` : ''}`,
+      state: 'ok', stateText: '已覆盖',
+    },
+    {
+      no: '3', name: '通讯录人员对话',
+      desc: `一对一单聊：站内好友已打通，平台侧待后端${cnt.l3 ? ` · 现有 ${cnt.l3} 条` : ''}`,
+      state: 'part', stateText: '部分覆盖',
+    },
+  ]
+})
+
+onMounted(() => {
+  if (!aiSummary.text) loadAiSummary()
+})
 
 const flowNote = computed(() => {
   const pending = store.messages.filter(m =>

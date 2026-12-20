@@ -1,15 +1,35 @@
 @echo off
-chcp 65001 >nul
+chcp 936 >nul
 cd /d %~dp0
+set PYTHONIOENCODING=utf-8
 echo ================================
-echo  ç»Ÿä¸€æ¶ˆæ¯ç®¡ç†åç«¯ - å¯åŠ¨ä¸­...
-echo  API:  http://localhost:8080/api
-echo  WS :  ws://localhost:8080/ws
+echo  Í³Ò»ÏûÏ¢¹ÜÀíºó¶Ë - Æô¶¯ÖĞ...
+echo  Ò³Ãæ: http://localhost:8080
+echo  API : http://localhost:8080/api
+echo  WS  : ws://localhost:8080/ws
 echo ================================
+
 if not exist .venv (
-  echo é¦–æ¬¡è¿è¡Œï¼šåˆ›å»ºè™šæ‹Ÿç¯å¢ƒå¹¶å®‰è£…ä¾èµ–...
+  echo Ê×´ÎÔËĞĞ£º´´½¨ĞéÄâ»·¾³²¢°²×°ÒÀÀµ£¬Ô¼ 1-3 ·ÖÖÓ£¬ÇëÎğ¹Ø±Õ´°¿Ú...
   python -m venv .venv
   .venv\Scripts\python.exe -m pip install -r requirements.txt
 )
+
+rem ¾ÉÊµÀıÃ»¹Ø¸É¾»Ê±£¬ĞÂÊµÀı»áÒò¶Ë¿Ú±»Õ¼Ö±½ÓÊ§°Ü£¬ÕâÀïÏÈÌáĞÑ
+netstat -ano | findstr ":8080" | findstr "LISTENING" >nul 2>&1
+if not errorlevel 1 (
+  echo.
+  echo [ÌáÊ¾] 8080 ¶Ë¿ÚÒÑ±»Õ¼ÓÃ£¬ËµÃ÷ÒÑÓĞÒ»¸öºó¶ËÔÚÔËĞĞ¡£
+  echo        ¿ÉÖ±½Ó´ò¿ª http://localhost:8080
+  echo        ÒªÖØÆô£ºÏÈË«»÷ Í£Ö¹.bat£¬ÔÙË«»÷±¾ÎÄ¼ş¡£
+  echo.
+  timeout /t 8 >nul
+)
+
+echo ÕıÔÚÆô¶¯£¬¿´µ½ "Application startup complete" ºóÔÙË¢ĞÂä¯ÀÀÆ÷...
+echo ±¾´°¿Ú¹Ø±Õ = ºó¶ËÍ£Ö¹£¬ÑİÊ¾ÆÚ¼äÇë²»Òª¹Ø¡£
+echo.
 .venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8080
+echo.
+echo [ÒÑÍË³ö] ºó¶Ë½ø³Ì½áÊø¡£ÈôÉÏ·½ÓĞºì×Ö±¨´í£¬°Ñ±¨´íÄÚÈİ½ØÍ¼·¢¸ø¿ª·¢Õß¡£
 pause

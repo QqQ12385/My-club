@@ -118,12 +118,13 @@ async function submitAdd() {
   }
 }
 
-const NAMES = { dingtalk: '钉钉', feishu: '飞书', wechat: '微信' }
+const NAMES = { dingtalk: '钉钉', feishu: '飞书', wechat: '微信', wecom: '企业微信' }
 function nameOf(k) { return NAMES[k] || k }
 function dot(k) { return `var(--dot-${k}, #8d9199)` }
 function planText(k) {
   const p = CHANNEL_PLAN[k] || { primary: 'api', backup: 'rpa' }
-  return `${p.primary.toUpperCase()} / ${p.backup.toUpperCase()}`
+  // backup 为空 = 该平台没有同受众备用通道（如企业微信只有官方 API），不显示 "API / "
+  return p.backup ? `${p.primary.toUpperCase()} / ${p.backup.toUpperCase()}` : p.primary.toUpperCase()
 }
 
 async function withBusy(tag, fn) {

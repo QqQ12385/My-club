@@ -51,8 +51,11 @@
 
         <div class="login-foot">
           演示账号 <b>gary</b> / <b>demo123</b>
-          <div style="margin-top: 8px">
-            <a-button type="link" size="small" @click="enterDemo">先看界面（演示数据）</a-button>
+          <div style="margin-top: 10px">
+            <a-button type="default" size="large" block @click="enterDemo">免登录先看演示界面</a-button>
+          </div>
+          <div style="margin-top: 8px; color: #8c8c8c; font-size: 12px; line-height: 1.6">
+            钉钉扫码仅限本企业组织成员；外部访客请用演示账号或免登录演示。
           </div>
         </div>
       </div>
@@ -100,26 +103,18 @@ async function submit() {
   }
 }
 
-/* 钉钉扫码：打开授权页，回调通过 postMessage 回到本页 */
+/* 钉钉扫码：整页跳转钉钉授权页；回调由后端同源落地页写入登录态并跳回本页 */
 async function dingtalkLogin() {
   qrLoading.value = true
   try {
-    const data = await dingtalkAuthUrl()
+    const sp = new URLSearchParams(location.search)
+    const keep = new URLSearchParams()
+    // 保留线上分享码；去掉 demo/popup 等参数，避免登录回来又进入演示模式
+    if (sp.get('sharecode')) keep.set('sharecode', sp.get('sharecode'))
+    const rt = location.pathname + (keep.toString() ? '?' + keep.toString() : '')
+    const data = await dingtalkAuthUrl(rt)
     if (!data || !data.url) { message.warning('后端未配置钉钉应用，无法扫码登录'); return }
-
-    const onMsg = async (ev) => {
-      if (!ev.data || ev.data.type !== 'dingtalk-login') return
-      window.removeEventListener('message', onMsg)
-      if (ev.data.ok && ev.data.token) {
-        applyAuth(ev.data.token, ev.data.user)
-      } else {
-        message.error(ev.data.reason || '钉钉登录失败')
-      }
-    }
-    window.addEventListener('message', onMsg)
-
-    const win = window.open(data.url, 'dingtalk-login', 'width=460,height=620')
-    if (!win) message.warning('浏览器拦截了弹窗，请允许弹窗后重试')
+    window.location.href = data.url
   } catch (e) {
     message.error(e.message || '获取钉钉授权地址失败')
   } finally {

@@ -9,9 +9,14 @@
     <div class="view-body">
       <!-- 身份卡 -->
       <div class="view-card" style="display: flex; align-items: center; gap: 18px; margin-bottom: 16px">
-        <div style="width: 60px; height: 60px; border-radius: 50%; background: var(--primary-soft); color: var(--primary-dark); display: grid; place-items: center; font-size: 24px">
-          {{ (u.name || '?').slice(0, 1) }}
+        <div class="avatar-edit" style="width: 60px; height: 60px" title="点击更换我的头像" @click="pickMyAvatar">
+          <div class="my-avatar">
+            <img v-if="selfPic" :src="selfPic" alt="我的头像" />
+            <template v-else>{{ (u.name || '?').slice(0, 1) }}</template>
+          </div>
+          <i class="avatar-edit-mask">换</i>
         </div>
+        <input ref="avatarInput" type="file" accept="image/*" style="display: none" @change="onMyAvatarPicked" />
         <div style="flex: 1">
           <div style="display: flex; align-items: center; gap: 8px">
             <b style="font-size: 18px">{{ u.name || '—' }}</b>
@@ -96,6 +101,7 @@ import { computed, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { store, doLogout, unreadCount, repliedCount } from '../store'
 import { patchMe } from '../api'
+import { selfAvatar, setAvatar, fileToAvatarDataUrl, SELF_KEY } from '../avatars'
 
 defineEmits(['close'])
 
@@ -104,6 +110,22 @@ const isAdmin = computed(() => (u.value.role || '').includes('管理员'))
 const connected = computed(() => store.apps.filter(a => a.connected).length)
 const unread = computed(() => unreadCount())
 const replied = computed(() => repliedCount())
+const selfPic = computed(() => selfAvatar())
+
+const avatarInput = ref(null)
+function pickMyAvatar() { if (avatarInput.value) avatarInput.value.click() }
+async function onMyAvatarPicked(e) {
+  const f = e.target.files && e.target.files[0]
+  e.target.value = ''
+  if (!f) return
+  try {
+    const url = await fileToAvatarDataUrl(f, 160)
+    setAvatar('', SELF_KEY, url)
+    message.success('头像已更换')
+  } catch (err) {
+    message.error((err && err.message) || '头像更换失败')
+  }
+}
 
 const editing = ref(false)
 const saving = ref(false)

@@ -5,10 +5,17 @@
 无 API Key 时自动降级为规则版，保证闭环不中断。"""
 from __future__ import annotations
 
+import asyncio
 import json
+import time
+
 import httpx
 
 from .config import settings
+
+# 并发闸门：DeepSeek 免费额度对并发很敏感，同时打 20 个请求会整片 429。
+# 限制 4 个并发 + 10s 超时，超时/限流就回到规则版，保证收消息主链路不被 AI 拖死。
+_AI_SEM = asyncio.Semaphore(4)
 
 SYSTEM_CLASSIFY = (
     "你是消息分类器。把用户消息分类为 text(普通) / todo(待办) / approval(审批) / "
@@ -24,21 +31,69 @@ def _simulated() -> bool:
     return not settings.DEEPSEEK_API_KEY
 
 
+# AI 可用性探测结果缓存（60s）：避免每次打开页面都去打余额接口
+_AI_HEALTH_CACHE: dict = {"ts": 0.0, "ready": None, "reason": ""}
+
+
+async def health(force: bool = False) -> dict:
+    """检查 DeepSeek 是否真的可用（Key 是否有效 + 账户是否有余额）。
+
+    只配置了 Key 不代表能用：余额为 0 时接口返回 402 Insufficient Balance，
+    所有 AI 功能都会静默退回规则模板。把真实原因暴露给前端，自动回复才不会再
+    「看起来开着、其实只会回固定话术」。
+    """
+    now = time.time()
+    if (not force and _AI_HEALTH_CACHE["ready"] is not None
+            and now - _AI_HEALTH_CACHE["ts"] < 60):
+        return {"ready": _AI_HEALTH_CACHE["ready"],
+                "reason": _AI_HEALTH_CACHE["reason"],
+                "checked_at": _AI_HEALTH_CACHE["ts"]}
+    if not settings.DEEPSEEK_API_KEY:
+        ready, reason = False, "未配置 DEEPSEEK_API_KEY，当前只能用规则模板回复"
+    else:
+        try:
+            async with httpx.AsyncClient(timeout=6) as c:
+                r = await c.get(
+                    f"{settings.DEEPSEEK_BASE_URL}/user/balance",
+                    headers={"Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}"})
+            if r.status_code == 200:
+                data = r.json()
+                if data.get("is_available"):
+                    ready, reason = True, "DeepSeek 可用"
+                else:
+                    bal = ""
+                    for b in (data.get("balance_infos") or []):
+                        bal = f"{b.get('total_balance')} {b.get('currency')}"
+                        break
+                    ready, reason = False, (
+                        f"DeepSeek 账户余额不足（余额 {bal or '0'}），"
+                        "AI 会退回固定话术，请充值后再开启自动回复")
+            elif r.status_code == 401:
+                ready, reason = False, "DeepSeek API Key 无效（401），请检查 DEEPSEEK_API_KEY"
+            else:
+                ready, reason = False, f"DeepSeek 接口异常（HTTP {r.status_code}）"
+        except Exception as e:
+            ready, reason = False, f"DeepSeek 接口连接失败（{type(e).__name__}）"
+    _AI_HEALTH_CACHE.update(ts=now, ready=ready, reason=reason)
+    return {"ready": ready, "reason": reason, "checked_at": now}
+
+
 async def _chat(system: str, user: str) -> str:
-    async with httpx.AsyncClient(timeout=30) as c:
-        r = await c.post(
-            f"{settings.DEEPSEEK_BASE_URL}/chat/completions",
-            headers={"Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}"},
-            json={
-                "model": settings.DEEPSEEK_MODEL,
-                "messages": [{"role": "system", "content": system},
-                             {"role": "user", "content": user}],
-                "temperature": 0.3,
-                "max_tokens": 300,
-            },
-        )
-        r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"]
+    async with _AI_SEM:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.post(
+                f"{settings.DEEPSEEK_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}"},
+                json={
+                    "model": settings.DEEPSEEK_MODEL,
+                    "messages": [{"role": "system", "content": system},
+                                 {"role": "user", "content": user}],
+                    "temperature": 0.3,
+                    "max_tokens": 300,
+                },
+            )
+            r.raise_for_status()
+            return r.json()["choices"][0]["message"]["content"]
 
 
 async def classify(content: str) -> dict:

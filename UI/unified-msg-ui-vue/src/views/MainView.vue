@@ -55,7 +55,10 @@
         </a-dropdown>
 
         <div class="user-chip" @click="store.page = 'profile'">
-          <span class="u-av">{{ (store.user?.name || '?').slice(0, 1) }}</span>
+          <span class="u-av">
+            <img v-if="selfPic" :src="selfPic" alt="我的头像" />
+            <template v-else>{{ (store.user?.name || '?').slice(0, 1) }}</template>
+          </span>
           <div>
             <b>{{ store.user?.name || store.user?.cnName || '我的资料' }}</b>
             <i>{{ store.user?.role || '用户' }}</i>
@@ -151,7 +154,7 @@
                   @click="openChat(m.id)"
                 >
                   <span class="er-dot" :style="{ background: platColor(m.platform) }"></span>
-                  <span class="er-name">{{ m.sender }}</span>
+                  <span class="er-name">{{ convName(m) }}</span>
                   <span class="er-text">{{ m.content }}</span>
                   <span class="er-time">{{ m.time }}</span>
                 </div>
@@ -159,7 +162,7 @@
               </div>
             </div>
           </div>
-          <ChatPanel v-else />
+          <ChatPanel v-else @popout="openFloatChat" />
         </div>
 
         <!-- 06 工作台概览 -->
@@ -195,10 +198,16 @@
 
         <UsersView v-else-if="store.page === 'users'" @close="store.page = 'profile'" />
 
+        <!-- 07 运行监控（高可用 / 投递留痕） -->
+        <MonitorView v-else-if="store.page === 'monitor'" />
+
         <!-- 06 功能说明 -->
         <HelpView v-else-if="store.page === 'help'" @close="store.page = 'messages'" />
       </main>
     </div>
+
+    <!-- 独立聊天小窗（双击会话弹出；固定后切页面也不被遮挡） -->
+    <FloatChats />
   </div>
 </template>
 
@@ -219,10 +228,15 @@ import AppsView from './AppsView.vue'
 import ProfileView from './ProfileView.vue'
 import UsersView from './UsersView.vue'
 import HelpView from './HelpView.vue'
+import MonitorView from './MonitorView.vue'
 import PrefsPanel from '../components/PrefsPanel.vue'
-import { store, matchMessage, todoList, refreshAll, loadAutoreply, loadContacts, clearAllMessages, panelWidths, saveWidths, openChat, unreadCount } from '../store'
+import FloatChats from '../components/FloatChats.vue'
+import { openFloatChat } from '../floats'
+import { selfAvatar } from '../avatars'
+import { store, matchMessage, todoList, refreshAll, loadAutoreply, loadContacts, clearAllMessages, panelWidths, saveWidths, openChat, unreadCount, ensureThread, refreshThread, convName, belongsToCurrentUser, applyRecall, contactKeyOf } from '../store'
 import { connectWS } from '../api'
 import { exportUrl } from '../api'
+import { markRead } from '../api'
 
 let socket = null
 
@@ -239,12 +253,15 @@ const NAV = computed(() => [
   { key: 'apps', no: '04', name: '应用连接', count: `${connectedApps.value}/${store.apps.length}` },
   { key: 'profile', no: '05', name: '个人资料' },
   { key: 'overview', no: '06', name: '工作台概览' },
+  // 高可用不是文档里的名词：熔断器、通道评分、逐跳投递留痕、Outbox 全在这页
+  { key: 'monitor', no: '07', name: '运行监控' },
 ])
 
 const connectedApps = computed(() => store.apps.filter(a => a.connected).length)
 const matchedCount = computed(() => store.messages.filter(matchMessage).length)
 const todoOpen = computed(() => todoList().filter(t => !t.done).length)
 const unread = computed(() => unreadCount())
+const selfPic = computed(() => selfAvatar())
 
 // 空状态里给的「最近未读」快捷入口
 const recentUnread = computed(() =>
@@ -277,9 +294,15 @@ const wsText = computed(() => {
 })
 const wsClass = computed(() => (store.wsState === 'connected' ? 'ok' : 'warn'))
 
-function markAllRead() {
-  store.messages.forEach(m => { m.unread = false })
-  message.success('已全部标为已读')
+async function markAllRead() {
+  // 必须落库：只改前端内存的话一刷新全变回未读（之前踩过）
+  try {
+    await markRead({ all: true })
+    store.messages.forEach(m => { m.unread = false })
+    message.success('已全部标为已读')
+  } catch (e) {
+    message.error(e.message || '操作失败')
+  }
 }
 
 function onClearAll() {
@@ -334,12 +357,38 @@ function handleWs(payload) {
   if (!payload || !payload.type) return
   if (payload.type === 'new_message' && payload.data) {
     const msg = payload.data
+    // WS 是全员广播：站内消息「对方视角那份」/ 其他账号的消息不属于当前登录人，直接忽略
+    if (!belongsToCurrentUser(msg)) return
     if (!store.messages.some(m => m.id === msg.id)) {
-      store.messages.unshift({ ...msg, unread: msg.unread !== false })
+      const selfMsg = msg.platform === 'wechat' && msg.sender === '我'
+      store.messages.unshift({ ...msg, _ws: true, unread: selfMsg ? false : msg.unread !== false })
+      // 实时推送只给了消息本身，没有 thread；不补拉的话列表能看到新消息，
+      // 当前会话气泡区却渲染不出来（比如飞书发来的「5」只出现在会话预览里）。
+      ensureThread(msg.id)
+      // 当前打开的会话收到新消息：回复锚点跟着切到最新这条，避免回复挂到旧消息上
+      if (store.tab === 'messages' && store.currentContactKey
+          && contactKeyOf(msg) === store.currentContactKey) {
+        store.currentId = msg.id
+      }
       store.freshId = msg.id            // 让新消息那行闪一下
-      message.info(`收到新消息：${msg.sender}`)
-      setTimeout(() => { if (store.freshId === msg.id) store.freshId = null }, 1800)
+      if (!selfMsg) {
+        message.info(`收到新消息：${convName(msg)}`)
+        setTimeout(() => { if (store.freshId === msg.id) store.freshId = null }, 1800)
+      }
     }
+  } else if (payload.type === 'thread_update' && payload.data) {
+    // 自己微信里发出的消息 / 后端追加入 thread：刷新该会话气泡
+    if (payload.data.id) refreshThread(payload.data.id)
+  } else if (payload.type === 'msg_recalled' && payload.data) {
+    // 平台侧（钉钉/飞书）撤回事件：同步把本地消息/气泡置为已撤回
+    const mid = payload.data.id
+    if (!mid) return
+    applyRecall(mid)
+    refreshThread(mid).catch(() => {})
+  } else if (payload.type === 'msg_updated' && payload.data) {
+    // 后台 AI 分类结果回来（消息先上屏，分类稍后到）：补一下类型角标
+    const m = store.messages.find(x => x.id === payload.data.id)
+    if (m && payload.data.type) m.type = payload.data.type
   } else if (payload.type === 'status_update' && payload.data) {
     const m = store.messages.find(x => x.id === payload.data.id)
     if (m) m.status = payload.data.status
@@ -362,7 +411,11 @@ onMounted(async () => {
   await refreshAll()
   loadAutoreply()
   loadContacts()
-  socket = connectWS(handleWs, (state) => { store.wsState = state })
+  socket = connectWS(handleWs, (state) => { store.wsState = state }, () => {
+    // 断线重连（后端重启 / 网络恢复）后补拉一次：断线期间的新消息不会漏
+    refreshAll().catch(() => { /* 忽略 */ })
+    loadAutoreply()
+  })
 })
 
 onBeforeUnmount(() => {

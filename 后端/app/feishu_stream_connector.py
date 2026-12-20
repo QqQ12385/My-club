@@ -47,6 +47,12 @@ def set_message_handler(fn):
     _on_message = fn
 
 
+def set_recall_handler(fn):
+    """注入「平台侧撤回消息」事件处理函数（im.message.recalled_v1）。"""
+    global _on_recall
+    _on_recall = fn
+
+
 def _strip_mentions(text: str) -> str:
     """去掉飞书文本里的 @占位符（如 @_user_1）。"""
     return re.sub(r"@_user_\d+", "", text or "").strip()
@@ -84,8 +90,25 @@ def _build_event_handler():
         except Exception as e:
             log.exception("处理飞书消息异常: %s", e)
 
+    def on_recall(data) -> None:
+        """飞书侧撤回消息事件：把本地对应消息同步标记为「已撤回」。"""
+        try:
+            ev = getattr(data, "event", None)
+            item = {
+                "message_id": getattr(ev, "message_id", "") or "",
+                "chat_id": getattr(ev, "chat_id", "") or "",
+                "recall_time": getattr(ev, "recall_time", "") or "",
+                "recall_type": getattr(ev, "recall_type", "") or "",
+            }
+            log.info("收到飞书撤回事件: %s", item)
+            if _on_recall:
+                _on_recall(item)
+        except Exception as e:
+            log.exception("处理飞书撤回事件异常: %s", e)
+
     return (lark.EventDispatcherHandler.builder("", "")
             .register_p2_im_message_receive_v1(on_receive)
+            .register_p2_im_message_recalled_v1(on_recall)
             .build())
 
 
@@ -181,7 +204,8 @@ def _init_sdk():
 
 
 def start_stream_forever():
-    global _running
+    global _running, _client_ready
+    _client_ready = False          # 每次启动/重连都重建 SDK 客户端，不复用可能失效的事件循环
     client = _init_sdk()
     if not client:
         log.info("未配置飞书应用凭据或 SDK 未安装，跳过飞书长连接")
@@ -189,21 +213,32 @@ def start_stream_forever():
         return
     log.info("飞书长连接启动中（appId=%s）...", _APP_ID)
     _running = True
-    try:
-        # 独立线程跑 client.start()，主线程轮询 stop_event
+
+    def _make_worker(c):
         def _run():
             try:
-                client.start()
+                c.start()
             except Exception as e:
                 log.info("飞书长连接结束: %s", e)
-        worker = threading.Thread(target=_run, daemon=True, name="feishu-ws-worker")
+        return threading.Thread(target=_run, daemon=True, name="feishu-ws-worker")
+
+    try:
+        worker = _make_worker(client)
         worker.start()
         while not _stop_event.is_set():
             if not worker.is_alive():
                 if not _stop_event.is_set():
                     log.info("飞书长连接意外断开，1.5s 后重连")
                     _stop_event.wait(1.5)
-                    worker = threading.Thread(target=_run, daemon=True, name="feishu-ws-worker")
+                    if _stop_event.is_set():
+                        break
+                    # 重连前重建 client：lark ws Client 绑定首次 start 的事件循环，
+                    # 旧循环关闭后再 start 同一个 client 会直接失败。
+                    _client_ready = False
+                    fresh = _init_sdk()
+                    if fresh:
+                        client = fresh
+                    worker = _make_worker(client)
                     worker.start()
                 else:
                     break
@@ -214,12 +249,23 @@ def start_stream_forever():
         log.info("飞书长连接已停止")
 
 
+_start_guard = threading.Lock()
+
+
 def start_in_background():
-    global _stream_thread, _stop_event
-    _stop_event.clear()
-    _stream_thread = threading.Thread(target=start_stream_forever, daemon=True, name="feishu-ws")
-    _stream_thread.start()
-    return _stream_thread
+    """幂等启动：已有存活的连接线程时直接返回，避免启动流程与看门狗并发拉起
+    两条飞书长连接（lark ws Client 同一实例被两个线程同时 start 会报
+    "This event loop is already running" 并无限重连）。"""
+    global _stream_thread, _stop_event, _running
+    with _start_guard:
+        t = _stream_thread
+        if t is not None and t.is_alive() and not _stop_event.is_set():
+            return t
+        _stop_event.clear()
+        _running = True
+        _stream_thread = threading.Thread(target=start_stream_forever, daemon=True, name="feishu-ws")
+        _stream_thread.start()
+        return _stream_thread
 
 
 def stop():
@@ -251,6 +297,7 @@ _token_cache = {"token": "", "expire": 0.0}
 
 async def _get_token() -> str:
     import time
+    _ensure_credentials()
     if _token_cache["token"] and time.time() < _token_cache["expire"]:
         return _token_cache["token"]
     if not (_APP_ID and _APP_SECRET):
@@ -272,11 +319,19 @@ async def _get_token() -> str:
         return ""
 
 
-async def send_message(chat_id: str, text: str, reply_message_id: str = "") -> dict:
-    """发文本到指定会话（chat_id）。带 reply_message_id 时走"回复消息"接口。
-    返回 {"ok": bool, "reason": str}"""
+async def send_message(chat_id: str, text: str, reply_message_id: str = "",
+                       receive_id_type: str = "chat_id") -> dict:
+    """发文本到指定会话。带 reply_message_id 时走"回复消息"接口。
+
+    receive_id_type：
+      chat_id  → 群/已有会话（默认）
+      open_id  → 直接发给**通讯录里的某个人**（层次③，一对一单聊）
+    返回 {"ok": bool, "reason": str}
+    """
     if not is_configured():
         return {"ok": False, "reason": "未配置飞书应用凭据"}
+    if not chat_id:
+        return {"ok": False, "reason": "缺少收件人标识"}
     token = await _get_token()
     if not token:
         return {"ok": False, "reason": "获取飞书 access_token 失败"}
@@ -289,15 +344,115 @@ async def send_message(chat_id: str, text: str, reply_message_id: str = "") -> d
                 r = await c.post(url, headers=headers,
                                  json={"content": body["content"], "msg_type": "text"})
             else:
-                url = f"{_BASE}/im/v1/messages?receive_id_type=chat_id"
+                url = f"{_BASE}/im/v1/messages?receive_id_type={receive_id_type}"
                 r = await c.post(url, headers=headers,
                                  json={"receive_id": chat_id, **body})
             data = r.json()
             if data.get("code") != 0:
                 return {"ok": False, "reason": f"飞书发送失败: {data.get('msg') or data}"}
-            return {"ok": True}
+            return {"ok": True, "message_id": (data.get("data") or {}).get("message_id", "")}
     except Exception as e:
         return {"ok": False, "reason": f"飞书发送异常: {e}"}
+
+
+async def send_to_open_id(open_id: str, text: str) -> dict:
+    """给通讯录里的单个成员发一对一单聊（层次③）。
+
+    实测（2026-12-02）：receive_id_type=open_id 返回 code=0 success，
+    会为该成员自动建立/复用单聊会话。
+    """
+    return await send_message(open_id, text, receive_id_type="open_id")
+
+
+# ------------------------------------------------------------------ 通讯录（层次③）
+async def list_contacts(page_size: int = 50, max_pages: int = 20) -> list[dict]:
+    """读取飞书通讯录里的**真人**列表（按根部门 + 其子部门遍历）。
+
+    每项：{"id": open_id, "name": 姓名, "dept": 部门名, "title": 职位}
+    需要权限：contact:user.base:readonly（或更宽的通讯录读权限）
+    """
+    token = await _get_token()
+    if not token:
+        return []
+    headers = {"Authorization": f"Bearer {token}"}
+    users: dict[str, dict] = {}
+
+    # 1) 先拿部门树（根部门 0 下的子部门），失败也不影响只读根部门
+    dept_ids: list[tuple[str, str]] = [("0", "根部门")]
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await c.get(f"{_BASE}/contact/v3/departments/0/children",
+                            headers=headers,
+                            params={"department_id_type": "open_department_id",
+                                    "page_size": 50})
+            data = r.json()
+            for d in (data.get("data") or {}).get("items") or []:
+                dept_ids.append((d.get("open_department_id") or "",
+                                 d.get("name") or ""))
+    except Exception as e:
+        log.warning("飞书部门列表读取失败（继续只读根部门）: %s", e)
+
+    # 2) 逐部门拉成员
+    for did, dname in dept_ids:
+        if not did:
+            continue
+        page_token = ""
+        for _page in range(max_pages):
+            params = {"department_id": did, "page_size": page_size,
+                      "user_id_type": "open_id"}
+            if page_token:
+                params["page_token"] = page_token
+            try:
+                async with httpx.AsyncClient(timeout=15) as c:
+                    r = await c.get(f"{_BASE}/contact/v3/users/find_by_department",
+                                    headers=headers, params=params)
+                    data = r.json()
+            except Exception as e:
+                log.warning("飞书部门 %s 成员读取异常: %s", did, e)
+                break
+            if data.get("code") != 0:
+                log.warning("飞书部门 %s 成员读取失败: %s", did,
+                            data.get("msg") or data.get("code"))
+                break
+            payload = data.get("data") or {}
+            for u in payload.get("items") or []:
+                oid = u.get("open_id")
+                if not oid:
+                    continue
+                users[oid] = {
+                    "id": oid,
+                    "name": u.get("name") or oid,
+                    "dept": dname,
+                    "title": (u.get("job_title") or ""),
+                }
+            if not payload.get("has_more"):
+                break
+            page_token = payload.get("page_token") or ""
+
+    log.info("飞书通讯录：读到 %d 人", len(users))
+    return list(users.values())
+
+
+def _ensure_credentials() -> None:
+    """确保模块级凭据已从 settings 载入（通讯录/主动发消息可能先于长连接调用）。"""
+    global _APP_ID, _APP_SECRET
+    if not _APP_ID:
+        _APP_ID = settings.FEISHU_APP_ID
+    if not _APP_SECRET:
+        _APP_SECRET = settings.FEISHU_APP_SECRET
+
+
+def reload_credentials() -> None:
+    """界面改完 App ID/Secret 后调用：刷新模块变量 + 清空 token 缓存。"""
+    global _APP_ID, _APP_SECRET, _client_ready, _ws_client
+    _APP_ID = settings.FEISHU_APP_ID
+    _APP_SECRET = settings.FEISHU_APP_SECRET
+    _client_ready = False
+    _ws_client = None
+    _token_cache["token"] = ""
+    _token_cache["expire"] = 0.0
+    log.info("飞书凭据已热重载：appId=%s",
+             (_APP_ID[:8] + "…") if _APP_ID else "(空)")
 
 
 async def upload_file(filename: str, content: bytes) -> dict:
@@ -323,6 +478,51 @@ async def upload_file(filename: str, content: bytes) -> dict:
         return {"ok": False, "fileKey": "", "reason": f"飞书文件上传异常: {e}"}
 
 
+async def upload_image(filename: str, content: bytes) -> dict:
+    """上传图片到飞书（消息内联图片），返回 {"ok": bool, "imageKey": str, "reason": str}。"""
+    if not is_configured():
+        return {"ok": False, "imageKey": "", "reason": "未配置飞书应用凭据"}
+    token = await _get_token()
+    if not token:
+        return {"ok": False, "imageKey": "", "reason": "获取飞书 access_token 失败"}
+    try:
+        async with httpx.AsyncClient(timeout=60) as c:
+            r = await c.post(f"{_BASE}/im/v1/images",
+                             headers={"Authorization": f"Bearer {token}"},
+                             data={"image_type": "message"},
+                             files={"image": (filename, content)})
+            data = r.json()
+            key = (data.get("data") or {}).get("image_key")
+            if data.get("code") != 0 or not key:
+                return {"ok": False, "imageKey": "",
+                        "reason": f"飞书图片上传失败: {data.get('msg') or data}"}
+            return {"ok": True, "imageKey": key}
+    except Exception as e:
+        return {"ok": False, "imageKey": "", "reason": f"飞书图片上传异常: {e}"}
+
+
+async def send_image(chat_id: str, image_key: str) -> dict:
+    """发图片消息到指定会话（表情包在飞书里显示为图片，而不是 .png 文件卡片）。"""
+    if not is_configured():
+        return {"ok": False, "reason": "未配置飞书应用凭据"}
+    token = await _get_token()
+    if not token:
+        return {"ok": False, "reason": "获取飞书 access_token 失败"}
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await c.post(f"{_BASE}/im/v1/messages?receive_id_type=chat_id",
+                             headers={"Authorization": f"Bearer {token}",
+                                      "Content-Type": "application/json"},
+                             json={"receive_id": chat_id, "msg_type": "image",
+                                   "content": json.dumps({"image_key": image_key})})
+            data = r.json()
+            if data.get("code") != 0:
+                return {"ok": False, "reason": f"飞书图片发送失败: {data.get('msg') or data}"}
+            return {"ok": True, "message_id": (data.get("data") or {}).get("message_id", "")}
+    except Exception as e:
+        return {"ok": False, "reason": f"飞书图片发送异常: {e}"}
+
+
 async def send_file(chat_id: str, file_key: str) -> dict:
     """发文件消息到指定会话。"""
     if not is_configured():
@@ -340,9 +540,41 @@ async def send_file(chat_id: str, file_key: str) -> dict:
             data = r.json()
             if data.get("code") != 0:
                 return {"ok": False, "reason": f"飞书文件发送失败: {data.get('msg') or data}"}
-            return {"ok": True}
+            return {"ok": True, "message_id": (data.get("data") or {}).get("message_id", "")}
     except Exception as e:
         return {"ok": False, "reason": f"飞书文件发送异常: {e}"}
+
+
+async def recall_message(message_id: str) -> dict:
+    """撤回飞书消息（DELETE /im/v1/messages/:message_id）。
+
+    平台规则：机器人只能撤回自己发的消息；群主/管理员身份可撤回群内他人消息。
+    """
+    if not is_configured():
+        return {"ok": False, "reason": "未配置飞书应用凭据"}
+    if not message_id:
+        return {"ok": False, "reason": "缺少飞书 message_id，无法撤回"}
+    token = await _get_token()
+    if not token:
+        return {"ok": False, "reason": "获取飞书 access_token 失败"}
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await c.delete(
+                f"{_BASE}/im/v1/messages/{message_id}",
+                headers={"Authorization": f"Bearer {token}",
+                         "Content-Type": "application/json; charset=utf-8"})
+            data = r.json()
+            if data.get("code") != 0:
+                code = data.get("code")
+                msg = data.get("msg") or ""
+                if code == 230026:
+                    return {"ok": False, "reason": "飞书仅允许撤回机器人自己发送的消息（对方发的消息无法由机器人撤回）"}
+                if code == 230009:
+                    return {"ok": False, "reason": "飞书返回：消息已超过可撤回时限"}
+                return {"ok": False, "reason": f"飞书撤回失败: {msg or data}"}
+            return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "reason": f"飞书撤回异常: {e}"}
 
 
 async def download_resource(message_id: str, file_key: str, res_type: str = "file") -> dict:
