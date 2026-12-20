@@ -174,7 +174,7 @@ async def route_reply(msg: dict, text: str, channel_hint: str | None = None,
                       fault: bool = False, enqueue_on_fail: bool = True) -> SendResult:
     """发送一条回复。
 
-    channel_hint 非空：用户手工指定重试通道（前端「换通道重发」）。
+    channel_hint 非空：用户手工指定重试通道（前端「重试」）。
     fault=True：故障演练，让主通道按真实错误返回，用来演示熔断与降级。
     enqueue_on_fail=False：Outbox 重投时调用，避免失败再次入队造成死循环。
     """

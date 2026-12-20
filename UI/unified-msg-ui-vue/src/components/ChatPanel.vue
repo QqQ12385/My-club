@@ -153,8 +153,7 @@
                 </div>
 
                 <div v-if="b.sendStatus === 'failed'" style="margin-top: 8px; display: flex; gap: 8px">
-                  <a-button size="small" danger @click="onRetry(b, false)">重试</a-button>
-                  <a-button size="small" @click="onRetry(b, true)">切换备用通道重试</a-button>
+                  <a-button size="small" danger @click="onRetry(b)">重试</a-button>
                 </div>
               </div>
             </div>
@@ -791,9 +790,9 @@ async function onToggleUnread(b) {
 }
 
 /* ---------- 重试 / 删除 / 撤回 ---------- */
-async function onRetry(b, backup) {
-  const res = await retryReply(b._mid, b, backup)
-  if (res.ok) message.success(backup ? '已切换备用通道重试成功' : '重试成功')
+async function onRetry(b) {
+  const res = await retryReply(b._mid, b)
+  if (res.ok) message.success('重试成功')
   else message.error('重试仍然失败')
   scrollBottom()
 }

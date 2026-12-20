@@ -1,10 +1,10 @@
 """connectors/ — 各平台连接器（接收 / 发送 / 健康检查 三方法，新增平台照此实现）
 
-双通道设计（对应 CHANNEL_PLAN）：
+通道设计（每平台一条真实发送通道，由平台能力决定，不做跨平台主备切换）：
   API 通道：钉钉机器人 Webhook —— 有真实凭据时调真实接口，
             无凭据时自动进入模拟模式（simulated=True，闭环照样跑通）
-  RPA 通道：simulated 模式模拟采集与发送；power_automate 模式通过 HTTP
-            触发本机 Power Automate 流，由流完成桌面端的复制粘贴动作
+  RPA 通道：仅个人微信使用——simulated 模式模拟采集与发送；wechatauto 模式
+            驱动本机微信客户端；power_automate 模式通过 HTTP 触发本机 Power Automate 流
 """
 from __future__ import annotations
 

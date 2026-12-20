@@ -25,11 +25,11 @@
           <div class="kv"><span>所属组织</span><b>{{ a.org || '—' }}</b></div>
           <div class="kv"><span>上次同步</span><b>{{ a.last_sync || '—' }}</b></div>
           <div class="kv"><span>成功率</span><b>{{ a.success_rate || '—' }}</b></div>
-          <div class="kv"><span>主 / 备通道</span><b>{{ planText(a.key) }}</b></div>
+          <div class="kv"><span>发送通道</span><b>{{ channelText(a.key) }}</b></div>
 
           <div style="display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap">
             <a-button size="small" :loading="busy === a.key + ':test'" @click="doTest(a.key)">测试连接</a-button>
-            <a-button size="small" :loading="busy === a.key + ':ch'" @click="doSwitch(a.key)">切换主备</a-button>
+            <a-button size="small" :loading="busy === a.key + ':cfg'" @click="openConfig(a.key)">配置凭据</a-button>
             <a-button
               v-if="a.connected"
               size="small"
@@ -45,11 +45,13 @@
       </div>
 
       <div class="view-card" style="margin-top: 16px">
-        <div class="view-card-title">双通道机制</div>
+        <div class="view-card-title">通道与凭据说明</div>
         <p style="font-size: 13px; line-height: 1.9; color: var(--text-2)">
-          每个平台配置一条主通道和一条备用通道：<b>API</b>（官方开放接口，实时、有回执）与
-          <b>RPA</b>（界面自动化，覆盖无接口平台）。主通道失败时自动切备用通道重发，
-          失败原因写回气泡，可在会话内重试。
+          每个平台只有一条真实发送通道，由平台能力决定：
+          <b>钉钉 / 飞书 / 企业微信走官方 API</b>（开放接口，实时、有回执），
+          <b>个人微信走本机 RPA</b>（没有开放 API，只能驱动本机微信客户端，读 = SQLCipher 本地库，发 = UIA / OCR）。
+          钉钉群聊回复以本人身份走官方 dws 通道。各平台的 AppKey / AppSecret 等认证参数
+          通过上方「配置凭据」界面集中填写，保存后写入数据库并热重载长连接，立即生效。
         </p>
       </div>
     </div>
@@ -75,6 +77,34 @@
         </div>
       </a-form>
     </a-modal>
+
+    <!-- 凭据配置 -->
+    <a-modal
+      v-model:open="showCfg"
+      :title="cfgTitle"
+      :confirm-loading="savingCfg"
+      ok-text="保存并热重载"
+      @ok="submitCfg"
+    >
+      <div v-if="cfgDoc" style="font-size: 12px; color: var(--text-3); line-height: 1.8; margin-bottom: 12px">
+        {{ cfgDoc }}
+      </div>
+      <a-form layout="vertical">
+        <a-form-item v-for="f in cfgFields" :key="f.key" :required="f.required">
+          <template #label>
+            <span>{{ f.label }}</span>
+            <a-tag v-if="f.configured" color="green" style="margin-left: 8px">已配置{{ f.secret && f.masked ? '：' + f.masked : '' }}</a-tag>
+          </template>
+          <a-input-password v-if="f.secret" v-model:value="cfgValues[f.key]" :placeholder="f.placeholder || (f.configured ? '留空表示不修改' : '')" />
+          <a-input v-else v-model:value="cfgValues[f.key]" :placeholder="f.placeholder || (f.configured ? f.value : '')" />
+          <div v-if="f.help" style="font-size: 12px; color: var(--text-3); margin-top: 4px">{{ f.help }}</div>
+        </a-form-item>
+      </a-form>
+      <div style="font-size: 12px; color: var(--text-3); line-height: 1.8">
+        Secret 类字段只显示掩码、不回明文；保存时留空表示「不修改」。保存成功后，
+        钉钉 / 飞书长连接自动重启，新凭据立即用于收发消息。
+      </div>
+    </a-modal>
   </div>
 </template>
 
@@ -82,9 +112,9 @@
 import { computed, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import {
-  store, loadApps, connectPlatform, disconnectPlatform, testPlatform, switchPlatformChannel, CHANNEL_PLAN,
+  store, loadApps, connectPlatform, disconnectPlatform, testPlatform,
 } from '../store'
-import { fetchApps, addApp } from '../api'
+import { fetchApps, addApp, getAppConfig, saveAppConfig } from '../api'
 
 defineEmits(['close'])
 
@@ -118,14 +148,18 @@ async function submitAdd() {
   }
 }
 
-const NAMES = { dingtalk: '钉钉', feishu: '飞书', wechat: '微信', wecom: '企业微信' }
+const NAMES = { dingtalk: '钉钉', feishu: '飞书', wechat: '微信', wecom: '企业微信', mqtt: 'MQTT 设备' }
 function nameOf(k) { return NAMES[k] || k }
 function dot(k) { return `var(--dot-${k}, #8d9199)` }
-function planText(k) {
-  const p = CHANNEL_PLAN[k] || { primary: 'api', backup: 'rpa' }
-  // backup 为空 = 该平台没有同受众备用通道（如企业微信只有官方 API），不显示 "API / "
-  return p.backup ? `${p.primary.toUpperCase()} / ${p.backup.toUpperCase()}` : p.primary.toUpperCase()
+// 每个平台只有一条真实发送通道，由平台能力决定
+const CHANNEL_TEXT = {
+  dingtalk: '官方 API（群聊回复走 dws 本人身份）',
+  feishu: '官方 API（WebSocket 长连接）',
+  wechat: '本机 RPA（wechatauto）',
+  wecom: '官方 API（智能机器人长连接）',
+  mqtt: 'MQTT 发布 / 订阅',
 }
+function channelText(k) { return CHANNEL_TEXT[k] || '官方 API' }
 
 async function withBusy(tag, fn) {
   busy.value = tag
@@ -141,18 +175,6 @@ async function doTest(k) {
   })
 }
 
-async function doSwitch(k) {
-  await withBusy(k + ':ch', async () => {
-    const p = CHANNEL_PLAN[k] || { primary: 'api', backup: 'rpa' }
-    const next = p.primary === 'api' ? 'rpa' : 'api'
-    try {
-      await switchPlatformChannel(k, next)
-      CHANNEL_PLAN[k] = { primary: next, backup: next === 'api' ? 'rpa' : 'api' }
-      message.success(`主通道已切换为 ${next.toUpperCase()}`)
-    } catch (e) { message.error(e.message || '切换失败') }
-  })
-}
-
 async function doConnect(k) {
   await withBusy(k + ':conn', async () => {
     try { await connectPlatform(k); message.success('已连接') }
@@ -165,6 +187,51 @@ async function doDisconnect(k) {
     try { await disconnectPlatform(k); message.success('已断开，历史消息仍可查看') }
     catch (e) { message.error(e.message || '断开失败') }
   })
+}
+
+/* ---------- 凭据配置 ---------- */
+const showCfg = ref(false)
+const savingCfg = ref(false)
+const cfgKey = ref('')
+const cfgTitle = ref('')
+const cfgDoc = ref('')
+const cfgFields = ref([])
+const cfgValues = ref({})
+
+async function openConfig(k) {
+  await withBusy(k + ':cfg', async () => {
+    try {
+      const r = await getAppConfig(k)
+      cfgKey.value = k
+      cfgTitle.value = `配置凭据 · ${r.label || nameOf(k)}`
+      cfgDoc.value = r.doc || ''
+      cfgFields.value = r.fields || []
+      cfgValues.value = {}
+      for (const f of cfgFields.value) cfgValues.value[f.key] = ''
+      showCfg.value = true
+    } catch (e) {
+      message.error(e.message || '该平台暂无可配置项')
+    }
+  })
+}
+
+async function submitCfg() {
+  savingCfg.value = true
+  try {
+    // 只提交非空字段：secret 留空 = 不修改
+    const values = {}
+    for (const [k, v] of Object.entries(cfgValues.value)) {
+      if (typeof v === 'string' && v.trim() !== '') values[k] = v.trim()
+    }
+    const r = await saveAppConfig(cfgKey.value, values)
+    message.success(`凭据已保存${r.restarted ? '，长连接已热重载' : ''}`)
+    showCfg.value = false
+    await loadApps()
+  } catch (e) {
+    message.error(e.message || '保存失败')
+  } finally {
+    savingCfg.value = false
+  }
 }
 
 // 进入页面时刷新一次

@@ -145,7 +145,7 @@ def init_db():
                 return_to TEXT NOT NULL DEFAULT '/',
                 created_at REAL NOT NULL
             );
-            -- 高可用①：每一次通道尝试都留痕（主通道失败→备用通道成功，全程可追溯）
+            -- 高可用①：每一次通道尝试都留痕（首选通道失败→下一通道兜底，全程可追溯）
             CREATE TABLE IF NOT EXISTS send_attempts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 msg_id TEXT NOT NULL,

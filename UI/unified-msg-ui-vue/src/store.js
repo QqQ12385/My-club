@@ -32,14 +32,14 @@ export function displayStatus(m) {
   return { key: 'pending', text: '待回复' }
 }
 
-// 每个平台的主备通道计划（与原版一致）
+// 每个平台的发送通道（与原版一致）。通道由平台能力决定：
+// 钉钉/飞书/企业微信走官方 API，个人微信走本机 RPA，没有跨平台备用通道
 export const CHANNEL_PLAN = {
-  dingtalk: { primary: 'api', backup: 'rpa' },
-  feishu: { primary: 'api', backup: 'rpa' },
-  wechat: { primary: 'rpa', backup: 'api' },
-  // 企业微信走官方 API（aibot 长连接），没有 RPA 备选——受众不同，不能跨通道兜底
-  wecom: { primary: 'api', backup: '' },
-  user: { primary: 'api', backup: 'rpa' },
+  dingtalk: { primary: 'api' },
+  feishu: { primary: 'api' },
+  wechat: { primary: 'rpa' },
+  wecom: { primary: 'api' },
+  user: { primary: 'api' },
 }
 
 export const CHANNELS = {
@@ -946,8 +946,8 @@ export async function toggleMessageTodo(mid, next) {
   }
 }
 
-/* 失败重试：same = 原通道重发；useBackup = 切到备用通道 */
-export async function retryReply(id, bubble, useBackup) {
+/* 失败重试：在原通道上重发（通道由平台能力决定，每平台只有一条真实发送通道） */
+export async function retryReply(id, bubble) {
   const msg = store.messages.find(m => m.id === id)
   if (!msg) return { ok: false }
   // 传进来的可能是 computed 合并出的副本，真正更新要用线程数组里的响应式对象
@@ -959,12 +959,10 @@ export async function retryReply(id, bubble, useBackup) {
   }
   if (!live) return { ok: false }
   const plan = CHANNEL_PLAN[msg.platform] || CHANNEL_PLAN.dingtalk
-  const channel = useBackup
-    ? (live.channel === plan.primary ? plan.backup : plan.primary)
-    : (live.channel || plan.primary)
+  const channel = live.channel || plan.primary
   live.sendStatus = 'sending'
   live.channel = channel
-  addTrace(id, '重试发送', useBackup ? `主通道失败，切换至 ${channel.toUpperCase()} 重发` : `在 ${channel.toUpperCase()} 上重试`)
+  addTrace(id, '重试发送', `在 ${channel.toUpperCase()} 通道上重试`)
 
   if (store.demo) {
     await new Promise(r => setTimeout(r, 700))
@@ -1049,12 +1047,6 @@ export async function disconnectPlatform(key) {
 
 export async function testPlatform(key) {
   return api.testApp(key)
-}
-
-export async function switchPlatformChannel(key, primary) {
-  const r = await api.switchChannel(key, primary)
-  await loadApps()
-  return r
 }
 
 /* ---------- 动作：AI 建议 / 文件发送 ---------- */

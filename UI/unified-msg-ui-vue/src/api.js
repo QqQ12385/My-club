@@ -93,8 +93,9 @@ export const addApp = (payload) => request('/apps', { method: 'POST', body: payl
 export const connectApp = (key) => request(`/apps/${encodeURIComponent(key)}/connect`, { method: 'POST' })
 export const disconnectApp = (key) => request(`/apps/${encodeURIComponent(key)}/disconnect`, { method: 'POST' })
 export const testApp = (key) => request(`/apps/${encodeURIComponent(key)}/test`, { method: 'POST' })
-export const switchChannel = (key, primary) =>
-  request(`/apps/${encodeURIComponent(key)}/channel`, { method: 'PATCH', body: { primary } })
+export const getAppConfig = (key) => request(`/apps/${encodeURIComponent(key)}/config`)
+export const saveAppConfig = (key, values) =>
+  request(`/apps/${encodeURIComponent(key)}/config`, { method: 'POST', body: { values } })
 
 /* ---------- AI ---------- */
 export const aiSuggest = (mid) => request(`/ai/suggest/${encodeURIComponent(mid)}`)

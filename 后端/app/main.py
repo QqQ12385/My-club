@@ -1,4 +1,4 @@
-"""main.py — FastAPI 入口：全部 REST 接口 + WebSocket 推送 + 发送路由（主备降级）
+"""main.py — FastAPI 入口：全部 REST 接口 + WebSocket 推送 + 发送路由（按平台能力的通道链）
 
 对接契约：前端 README 第四节（成员 B 交付）
   WS_URL   = ws://localhost:8080/ws
@@ -2185,23 +2185,6 @@ def _is_secret_field(platform: str, field: str) -> bool:
     return False
 
 
-class ChannelPatch(BaseModel):
-    primary: str  # "api" | "rpa"
-
-
-@app.patch("/api/apps/{key}/channel")
-def patch_channel(key: str, p: ChannelPatch):
-    _require_app(key)
-    # 通道由平台能力决定，不允许手工改：个人微信只有 RPA，企业微信只有 API
-    fixed = {"wechat": "rpa", "wecom": "api"}
-    if key in fixed:
-        return {"primary": fixed[key], "backup": "", "fixed": True}
-    if p.primary not in ("api", "rpa"):
-        raise HTTPException(400, "primary 只能为 api 或 rpa")
-    backup = "rpa" if p.primary == "api" else "api"
-    return {"primary": p.primary, "backup": backup}
-
-
 def _require_app(key: str):
     if key not in CONNECTORS:
         raise HTTPException(404, f"未知平台 {key}")
@@ -2833,7 +2816,7 @@ async def contact_send(req: ContactSendReq, authorization: str | None = Header(N
                              "data": db.msg_to_dict(db.query("SELECT * FROM messages WHERE id=?", (mid_out,))[0])})
         return {"ok": True, "channel": "internal", "messageId": mid_out}
 
-    # 构造一个临时的消息体走统一发送路由（复用主备降级与格式转换）
+    # 构造一个临时的消息体走统一发送路由（复用通道降级与格式转换）
     dm_to = req.to_id.strip()
     dm_conv = req.conv_id.strip()
     dm_p2p = bool(dm_to and not dm_conv)
@@ -4147,7 +4130,7 @@ def outbox_drop(oid: int):
 
 @app.get("/api/messages/{mid}/attempts")
 def message_attempts(mid: str, authorization: str | None = Header(None)):
-    """某条消息的发送链路留痕：主通道失败 → 备用通道成功，逐跳可见。"""
+    """某条消息的发送链路留痕：首选通道失败 → 下一通道兜底，逐跳可见。"""
     rows = db.list_attempts(mid)
     return {"mid": mid, "attempts": rows, "chain": build_chain(
         db.msg_to_dict(db.query("SELECT * FROM messages WHERE id=?", (mid,))[0])

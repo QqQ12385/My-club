@@ -90,7 +90,7 @@
     <section class="mon-sec">
       <div class="mon-sec-head">
         <h3>逐跳投递留痕</h3>
-        <span class="mon-hint">每行都是一次真实调用：主通道失败 → 备用通道成功，逐跳可见，不补写</span>
+        <span class="mon-hint">每行都是一次真实调用，含通道、耗时与失败原因，逐跳可见，不补写</span>
       </div>
       <a-table
         :columns="attCols"

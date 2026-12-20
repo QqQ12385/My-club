@@ -8,7 +8,7 @@
       </p>
       <div class="login-feats">
         <span class="login-feat">多平台接入</span>
-        <span class="login-feat">API / RPA 双通道</span>
+        <span class="login-feat">API / RPA 分通道接入</span>
         <span class="login-feat">状态闭环</span>
       </div>
     </div>
