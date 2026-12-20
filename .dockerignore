@@ -1,0 +1,52 @@
+# 版本控制
+.git
+.gitignore
+
+# Python 虚拟环境 / 缓存
+后端/.venv
+**/__pycache__
+**/*.pyc
+**/*.pyo
+
+# 运行时数据与密钥（通过环境变量/卷注入，不打进镜像）
+后端/.env
+*.env
+!*.env.example
+后端/app/*.db
+后端/app/*.db-wal
+后端/app/*.db-shm
+后端/app/uploads
+后端/backups
+
+# 日志与临时诊断
+*.log
+**/_*.txt
+**/*_report.xml
+_*.png
+_*.xml
+# 放行依赖清单（勿删，Dockerfile 需 COPY）
+!后端/requirements.txt
+
+# 前端依赖与源码（只保留 dist 构建产物）
+UI/unified-msg-ui-vue/node_modules
+UI/unified-msg-ui-vue/src
+UI/unified-msg-ui-vue/.vite
+UI/备份_前端*
+UI/_备份_前端*
+
+# 大文件与压缩包
+*.zip
+*.mp4
+*.rar
+
+# 文档与材料
+初赛材料
+决赛材料
+docs
+*.docx
+*.xlsx
+*.pptx
+
+# 工具脚本（本机 Windows 专用，容器内不可用）
+后端/tools
+后端/*.bat

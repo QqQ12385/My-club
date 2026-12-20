@@ -1,0 +1,34 @@
+# ============================================================
+# 统一消息中心 —— Docker Compose 编排
+# 用法：
+#   1) 复制 后端/.env.example 为 后端/.env 并填真实密钥（不填则走模拟模式）
+#   2) docker compose up -d --build
+#   3) 打开 http://localhost:8080
+# ============================================================
+services:
+  umc:
+    build: .
+    image: unified-msg-center:latest
+    container_name: unified-msg-center
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    # 数据持久化：SQLite 库 + 上传文件
+    volumes:
+      - umc-data:/data
+      - umc-uploads:/app/后端/app/uploads
+    # 从 后端/.env 读取环境变量（不打包进镜像）
+    env_file:
+      - ./后端/.env
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8080
+      - UMC_DB_PATH=/data/unified_msg.db
+      # 容器内无本机 Windows 环境，关闭依赖本机的通道
+      - DWS_ENABLED=0
+      - WECHAT_RPA_SEND_ENABLED=0
+      - RPA_MODE=simulated
+
+volumes:
+  umc-data:
+  umc-uploads:
