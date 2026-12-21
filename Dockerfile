@@ -29,6 +29,10 @@ ENV UMC_DB_PATH=/data/unified_msg.db
 
 EXPOSE 8080
 
+# 后端代码在 /app/后端/app，uvicorn 的 app.main:app 需以 /app/后端 为工作目录
+# （main.py 内部用 __file__ 定位仓库根，改用绝对路径，不受此 WORKDIR 影响）
+WORKDIR /app/后端
+
 # 默认以模拟/演示模式启动（不填密钥也能跑通闭环）；
 # 真实平台密钥通过 docker-compose 的 environment / .env 注入。
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
